@@ -6,4 +6,6 @@
 *.p12
 *.pfx
 node_modules/
+/reports/security/
+/security/__pycache__/
 dist/

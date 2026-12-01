@@ -44,6 +44,14 @@ export interface Wallet {
   nombre: string | null;
   balance: string;
   moneda: Currency;
+  estado: 'ACTIVE' | 'BLOCKED' | 'CLOSED';
+}
+
+export interface AuthResponse {
+  wallet: Wallet;
+  access_token: string;
+  token_type: 'Bearer';
+  expires_in: number;
 }
 
 export interface WalletMovement {

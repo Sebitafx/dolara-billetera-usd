@@ -5,6 +5,7 @@ import { crearDepositoSchema, idempotencyKeySchema, paginationSchema, uuidSchema
 import { crearDeposito, AppError } from '../usecases/create-deposit.js';
 import { FakeBalanceAdapter, FakeCustomerAccountAdapter } from '../adapters/fakes.js';
 import { BalanceHttpAdapter, CustomerAccountHttpAdapter } from '../adapters/http.js';
+import { assertUserOwner } from '../auth.js';
 
 export const deposits = Router();
 
@@ -37,6 +38,7 @@ deposits.post('/', async (req, res, next) => {
       const montoMal = parsed.error.issues.some((i) => String(i.path[0] ?? '') === 'monto');
       return next(apiError(400, montoMal ? 'INVALID_AMOUNT' : 'VALIDATION_ERROR', 'payload inválido'));
     }
+    assertUserOwner(req, parsed.data.cliente_id);
     const p = ports();
     const { deposito, replay } = await crearDeposito(
       { ...parsed.data, idempotencyKey: key },
@@ -61,6 +63,7 @@ deposits.get('/:id', async (req, res, next) => {
     const { rows } = await pool.query(`SELECT * FROM depositos_usd WHERE id = $1`, [id]);
     if (rows.length === 0) return next(apiError(404, 'NOT_FOUND', 'depósito no existe'));
     const r = rows[0];
+    assertUserOwner(req, String(r.cliente_id));
     res.json({
       deposito_id: r.id,
       cliente_id: r.cliente_id,
@@ -86,6 +89,7 @@ deposits.get('/:id', async (req, res, next) => {
 deposits.get('/', async (req, res, next) => {
   try {
     const cliente_id = walletOwnerIdSchema.parse(req.query.cliente_id);
+    assertUserOwner(req, cliente_id);
     const page = paginationSchema.parse({ page: req.query.page, limit: req.query.limit });
     const total = await pool.query(`SELECT COUNT(*)::int AS c FROM depositos_usd WHERE cliente_id = $1`, [cliente_id]);
     const { rows } = await pool.query(

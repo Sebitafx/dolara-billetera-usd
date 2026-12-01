@@ -10,7 +10,7 @@ import { FxComponent } from './pages/fx.component';
 
 export const routes: Routes = [
   { path: '', redirectTo: 'inicio', pathMatch: 'full' },
-  { path: 'acceso', component: AccesoComponent, title: 'Billetera Digital USD · Acceso demo' },
+  { path: 'acceso', component: AccesoComponent, title: 'Billetera Digital USD · Acceso seguro' },
   { path: 'inicio', component: DashboardComponent, canActivate: [authGuard], title: 'Billetera Digital USD · Inicio' },
   { path: 'billetera', component: BilleteraComponent, canActivate: [authGuard], title: 'Billetera Digital USD · Mi billetera' },
   { path: 'transferir', component: TransferirComponent, canActivate: [authGuard], title: 'Billetera Digital USD · Transferir' },

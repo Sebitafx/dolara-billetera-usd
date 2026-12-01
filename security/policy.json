@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "severidades_bloqueantes": ["CRITICAL", "HIGH", "CONTROL"],
+  "bloquear_posibles_secretos": true,
+  "controles_obligatorios": ["api", "dominio", "codigo", "secretos", "iac", "sca-backend", "sca-frontend"]
+}

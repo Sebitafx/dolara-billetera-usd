@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import {
   ConversionResult,
+  AuthResponse,
   Deposito,
   ExchangeRate,
   Historial,
@@ -34,11 +35,15 @@ export class ApiService {
 
   // ---- Billetera Digital USD (saldo propio) ----
   registro(cmd: { user_id: string; nombre: string; pin: string }) {
-    return this.http.post<Wallet>(`${this.base}/billetera/registro`, cmd);
+    return this.http.post<AuthResponse>(`${this.base}/billetera/registro`, cmd);
   }
 
   login(cmd: { user_id: string; pin: string }) {
-    return this.http.post<Wallet>(`${this.base}/billetera/login`, cmd);
+    return this.http.post<AuthResponse>(`${this.base}/billetera/login`, cmd);
+  }
+
+  logout() {
+    return this.http.post<void>(`${this.base}/billetera/logout`, {});
   }
 
   buscarUsuarios(q: string) {

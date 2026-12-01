@@ -5,7 +5,7 @@ import { Router } from '@angular/router';
 import { AuthService } from '../auth.service';
 import { ApiErrorBody } from '../api.service';
 
-/** Acceso demo: formularios mínimos (alias + nombre + PIN 4-6). Sin auth real. */
+/** Acceso seguro mediante alias, PIN derivado con scrypt y sesión revocable. */
 @Component({
   selector: 'app-acceso',
   standalone: true,
@@ -15,7 +15,7 @@ import { ApiErrorBody } from '../api.service';
     <section class="card hero-card">
       <div class="hero-label">Billetera Digital USD</div>
       <div class="hero-balance">Hola 👋</div>
-      <div class="hero-sub">Entra con tu alias y PIN demo. Cada usuario ve solo su saldo e historial.</div>
+      <div class="hero-sub">Entra con tu alias y PIN. Cada usuario puede operar únicamente su propia billetera.</div>
       <div class="hero-row">
         <span class="chip gold">USD-only ✓</span>
         <span class="chip">Sin correo · Sin DNI</span>
@@ -35,14 +35,14 @@ import { ApiErrorBody } from '../api.service';
         <label *ngIf="modo()==='registro'">Tu nombre
           <input [(ngModel)]="nombre" name="n" placeholder="ej. Josué" autocomplete="given-name" />
         </label>
-        <label>PIN demo (4-6 dígitos)
-          <input [(ngModel)]="pin" name="p" inputmode="numeric" type="password" maxlength="6" placeholder="••••" required />
+        <label>{{ modo()==='registro' ? 'PIN de 6 dígitos' : 'PIN' }}
+          <input [(ngModel)]="pin" name="p" inputmode="numeric" type="password" minlength="4" maxlength="6" autocomplete="current-password" placeholder="••••••" required />
         </label>
         <button class="btn" type="submit" [disabled]="busy">
           {{ busy ? 'Verificando…' : modo()==='login' ? 'Entrar a mi billetera' : 'Crear mi billetera USD' }}
         </button>
       </form>
-      <p class="hint">Demo: el PIN se guarda como hash, nunca en claro. Sin correo, sin DNI, sin burocracia.</p>
+      <p class="hint">El PIN se deriva con scrypt y sal aleatoria; nunca se almacena en claro. La sesión es temporal y revocable.</p>
       <div *ngIf="err" class="err"><b>{{ err.code }}</b>: {{ err.message }}</div>
     </div>
     </div>

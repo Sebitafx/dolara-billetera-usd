@@ -1,0 +1,95 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: GitHub deployment access to one existing wallet instance and its private release bucket.
+Parameters:
+  InstanceId:
+    Type: AWS::EC2::Instance::Id
+  InstanceRoleName:
+    Type: String
+    Default: BilleteraUsdSsmInstanceRole
+  ReleaseBucket:
+    Type: String
+    Description: Existing private S3 bucket with a short release lifecycle, in the same account and region.
+  CreateGitHubProvider:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+Conditions:
+  NeedsProvider: !Equals [!Ref CreateGitHubProvider, 'true']
+Resources:
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NeedsProvider
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The GitHub identity provider is shared at account scope.
+        must: [Reuse the existing provider when present.]
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+  DeploymentRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Main releases use short-lived credentials and target only the wallet node.
+        must: [Keep the immutable repository identity and branch conditions.]
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [NeedsProvider, !Ref GitHubProvider, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com']
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:Sebitafx@168140475/dolara-billetera-usd@1412353322:ref:refs/heads/main
+      Policies:
+        - PolicyName: WalletRelease
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript'
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${InstanceId}'
+              - Effect: Allow
+                Action: ssm:GetCommandInvocation
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+              - Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ReleaseBucket}/releases/ci/*/SHA256SUMS'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ReleaseBucket}/releases/ci/*/release.tar.gz'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ReleaseBucket}/releases/ci/*/*-image.tar'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${ReleaseBucket}/releases/ci/*/trivy'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ReleaseBucket}/releases/ci/*/evidence/*.json'
+  InstanceArtifacts:
+    Type: AWS::IAM::Policy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The existing SSM instance role reads release inputs and writes per-image evidence.
+        must: [Limit writes to the evidence prefix.]
+    Properties:
+      Roles: [!Ref InstanceRoleName]
+      PolicyName: WalletReleaseEvidence
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${ReleaseBucket}/releases/ci/*'
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${ReleaseBucket}/releases/ci/*/evidence/*.json'
+Outputs:
+  DeploymentRoleArn:
+    Value: !GetAtt DeploymentRole.Arn

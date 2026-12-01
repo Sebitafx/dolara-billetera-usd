@@ -36,16 +36,32 @@ export function notFound(req: Request, _res: Response, next: NextFunction): void
 export function errorHandler(err: Error, req: Request, res: Response, _next: NextFunction): void {
   const e = err as Partial<ApiError>;
   const malformedJson = err instanceof SyntaxError && e.status === 400;
+  const payloadTooLarge = (e as { type?: string }).type === 'entity.too.large';
   const validationError = err.name === 'ZodError' || (e as { code?: string }).code === '22P02';
-  const status = malformedJson || validationError ? 400 : (e.status ?? 500);
-  const code = malformedJson ? 'INVALID_JSON' : validationError ? 'VALIDATION_ERROR' : (e.code ?? 'INTERNAL_ERROR');
-  const message = malformedJson
+  const constraintError = (e as { code?: string }).code === '23514';
+  const status = payloadTooLarge ? 413 : malformedJson || validationError ? 400 : constraintError ? 422 : (e.status ?? 500);
+  const code = payloadTooLarge
+    ? 'PAYLOAD_TOO_LARGE'
+    : malformedJson
+      ? 'INVALID_JSON'
+      : validationError
+        ? 'VALIDATION_ERROR'
+        : constraintError
+          ? 'BUSINESS_RULE_VIOLATION'
+          : (e.code ?? 'INTERNAL_ERROR');
+  const message = payloadTooLarge
+    ? 'el cuerpo excede el límite permitido'
+    : malformedJson
     ? 'el cuerpo debe ser JSON válido'
     : validationError
       ? 'la petición no cumple el contrato'
+      : constraintError
+        ? 'la operación viola una regla de integridad'
       : status >= 500
         ? 'error interno'
         : (err.message || 'petición inválida');
+  if (status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
+  res.locals.errorCode = code;
   res.status(status).json({
     status,
     code,

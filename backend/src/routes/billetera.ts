@@ -1,7 +1,17 @@
 import { Router } from 'express';
-import { createHash, randomUUID, timingSafeEqual } from 'crypto';
+import { randomUUID } from 'crypto';
 import { pool } from '../db.js';
 import { apiError } from '../errors.js';
+import {
+  assertUserOwner,
+  assertWalletOwner,
+  burnInvalidPin,
+  createSession,
+  hashPin,
+  isAuthRequired,
+  revokeCurrentSession,
+  verifyPin,
+} from '../auth.js';
 import {
   crearWalletSchema,
   idempotencyKeySchema,
@@ -17,24 +27,6 @@ import { add, sub, gte } from '../money.js';
 
 export const billetera = Router();
 
-// Acceso demo de Billetera Digital USD (sin auth real): alias + nombre + PIN.
-// El PIN se guarda como SHA-256, nunca en claro. Formularios mínimos para demo.
-function pinHash(pin: string): string {
-  return createHash('sha256').update(`billetera-digital-usd-demo:${pin}`).digest('hex');
-}
-
-function legacyPinHash(pin: string): string {
-  const legacyPrefix = Buffer.from('ZG9sYXJhLWRlbW86', 'base64').toString('utf8');
-  return createHash('sha256').update(`${legacyPrefix}${pin}`).digest('hex');
-}
-
-function sameHash(a: string, b: string): boolean {
-  if (!/^[0-9a-f]{64}$/i.test(a) || !/^[0-9a-f]{64}$/i.test(b)) return false;
-  const left = Buffer.from(a, 'hex');
-  const right = Buffer.from(b, 'hex');
-  return left.length === right.length && timingSafeEqual(left, right);
-}
-
 function walletDTO(w: Record<string, unknown>) {
   return {
     id: w.id,
@@ -42,6 +34,7 @@ function walletDTO(w: Record<string, unknown>) {
     nombre: (w.nombre as string | null) ?? null,
     balance: String(w.balance),
     moneda: 'USD',
+    estado: (w.estado as string | undefined) ?? 'ACTIVE',
   };
 }
 
@@ -59,6 +52,7 @@ async function resolverWalletId(ref: string): Promise<string | null> {
  */
 billetera.post('/wallets', async (req, res, next) => {
   try {
+    if (isAuthRequired()) return next(apiError(403, 'FORBIDDEN', 'usa el registro seguro para crear una billetera'));
     const { user_id, nombre = null } = crearWalletSchema.parse(req.body);
     const { rows } = await pool.query(
       `INSERT INTO wallets (user_id, nombre, moneda) VALUES ($1, $2, 'USD') RETURNING id, user_id, nombre, balance, moneda`,
@@ -82,12 +76,20 @@ billetera.post('/wallets', async (req, res, next) => {
 billetera.post('/registro', async (req, res, next) => {
   try {
     const { user_id, nombre, pin } = registroSchema.parse(req.body);
+    const securePinHash = await hashPin(pin);
     const { rows } = await pool.query(
       `INSERT INTO wallets (user_id, nombre, pin_hash, moneda) VALUES ($1, $2, $3, 'USD')
-       RETURNING id, user_id, nombre, balance, moneda`,
-      [user_id, nombre, pinHash(pin)],
+       RETURNING id, user_id, nombre, balance, moneda, estado`,
+      [user_id, nombre, securePinHash],
     );
-    res.status(201).json(walletDTO(rows[0]));
+    const session = await createSession(String(rows[0].id));
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({
+      wallet: walletDTO(rows[0]),
+      access_token: session.accessToken,
+      token_type: 'Bearer',
+      expires_in: session.expiresIn,
+    });
   } catch (e: unknown) {
     if (typeof e === 'object' && e !== null && 'code' in e && (e as { code: string }).code === '23505') {
       return next(apiError(409, 'YA_EXISTE', 'ese alias ya está registrado, inicia sesión'));
@@ -105,23 +107,40 @@ billetera.post('/registro', async (req, res, next) => {
 billetera.post('/login', async (req, res, next) => {
   try {
     const { user_id, pin } = loginSchema.parse(req.body);
-    const { rows } = await pool.query(`SELECT id, user_id, nombre, balance, moneda, pin_hash FROM wallets WHERE user_id = $1`, [
+    const { rows } = await pool.query(`SELECT id, user_id, nombre, balance, moneda, estado, pin_hash FROM wallets WHERE user_id = $1`, [
       user_id,
     ]);
-    if (rows.length === 0) return next(apiError(404, 'NO_ENCONTRADA', 'alias no registrado'));
-    const w = rows[0];
-    const currentHash = pinHash(pin);
-    if (!w.pin_hash) {
-      // Billetera legacy sin PIN: lo fija en el primer login demo.
-      await pool.query(`UPDATE wallets SET pin_hash = $1 WHERE id = $2`, [currentHash, w.id]);
-    } else if (!sameHash(String(w.pin_hash), currentHash)) {
-      if (sameHash(String(w.pin_hash), legacyPinHash(pin))) {
-        await pool.query(`UPDATE wallets SET pin_hash = $1 WHERE id = $2`, [currentHash, w.id]);
-      } else {
-        return next(apiError(401, 'PIN_INCORRECTO', 'PIN incorrecto'));
-      }
+    if (rows.length === 0) {
+      await burnInvalidPin(pin);
+      return next(apiError(401, 'CREDENCIALES_INVALIDAS', 'alias o PIN incorrectos'));
     }
-    res.json(walletDTO(w));
+    const w = rows[0];
+    if (!w.pin_hash) {
+      await burnInvalidPin(pin);
+      return next(apiError(401, 'CREDENCIALES_INVALIDAS', 'alias o PIN incorrectos'));
+    }
+    const verified = await verifyPin(String(w.pin_hash), pin);
+    if (!verified.valid) return next(apiError(401, 'CREDENCIALES_INVALIDAS', 'alias o PIN incorrectos'));
+    if (w.estado === 'BLOCKED') return next(apiError(423, 'WALLET_BLOCKED', 'billetera bloqueada'));
+    if (w.estado === 'CLOSED') return next(apiError(410, 'WALLET_CLOSED', 'billetera cerrada'));
+    if (verified.needsRehash) await pool.query(`UPDATE wallets SET pin_hash = $1 WHERE id = $2`, [await hashPin(pin), w.id]);
+    const session = await createSession(String(w.id));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      wallet: walletDTO(w),
+      access_token: session.accessToken,
+      token_type: 'Bearer',
+      expires_in: session.expiresIn,
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+billetera.post('/logout', async (req, res, next) => {
+  try {
+    await revokeCurrentSession(req);
+    res.status(204).end();
   } catch (e) {
     next(e);
   }
@@ -136,7 +155,7 @@ billetera.post('/login', async (req, res, next) => {
 billetera.get('/usuarios/buscar', async (req, res, next) => {
   try {
     const q = String(req.query.q ?? '').trim().toLowerCase();
-    if (q.length < 2) return next(apiError(400, 'VALIDATION_ERROR', 'mínimo 2 letras para buscar'));
+    if (!/^[a-z0-9_-]{2,30}$/.test(q)) return next(apiError(400, 'VALIDATION_ERROR', 'búsqueda inválida'));
     const { rows } = await pool.query(
       `SELECT id, user_id, nombre FROM wallets WHERE user_id ILIKE $1 OR nombre ILIKE $1 ORDER BY user_id LIMIT 8`,
       [`%${q}%`],
@@ -156,7 +175,8 @@ billetera.get('/usuarios/buscar', async (req, res, next) => {
 billetera.get('/usuarios/:userId/wallet', async (req, res, next) => {
   try {
     const userId = walletOwnerIdSchema.parse(req.params.userId);
-    const { rows } = await pool.query(`SELECT id, user_id, nombre, balance, moneda FROM wallets WHERE user_id = $1`, [
+    assertUserOwner(req, userId);
+    const { rows } = await pool.query(`SELECT id, user_id, nombre, balance, moneda, estado FROM wallets WHERE user_id = $1`, [
       userId,
     ]);
     if (rows.length === 0) return next(apiError(404, 'NO_ENCONTRADA', 'billetera no encontrada'));
@@ -175,7 +195,8 @@ billetera.get('/usuarios/:userId/wallet', async (req, res, next) => {
 billetera.get('/wallets/:id', async (req, res, next) => {
   try {
     const id = uuidSchema.parse(req.params.id);
-    const { rows } = await pool.query(`SELECT id, user_id, nombre, balance, moneda FROM wallets WHERE id = $1`, [id]);
+    assertWalletOwner(req, id);
+    const { rows } = await pool.query(`SELECT id, user_id, nombre, balance, moneda, estado FROM wallets WHERE id = $1`, [id]);
     if (rows.length === 0) return next(apiError(404, 'NO_ENCONTRADA', 'billetera no encontrada'));
     res.json(walletDTO(rows[0]));
   } catch (e) {
@@ -187,8 +208,10 @@ async function operar(walletId: string, monto: string, tipo: 'deposito' | 'retir
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const w = await client.query(`SELECT id, balance FROM wallets WHERE id = $1 FOR UPDATE`, [walletId]);
+    const w = await client.query(`SELECT id, balance, estado FROM wallets WHERE id = $1 FOR UPDATE`, [walletId]);
     if (w.rows.length === 0) throw apiError(404, 'NO_ENCONTRADA', 'billetera no encontrada');
+    if (w.rows[0].estado === 'BLOCKED') throw apiError(423, 'WALLET_BLOCKED', 'billetera bloqueada');
+    if (w.rows[0].estado === 'CLOSED') throw apiError(410, 'WALLET_CLOSED', 'billetera cerrada');
     // C2: cero floats — aritmética exacta en centavos vía money.ts
     const saldo = String(w.rows[0].balance);
     if (tipo === 'retiro' && !gte(saldo, monto)) throw apiError(422, 'FONDOS_INSUFICIENTES', 'fondos insuficientes');
@@ -218,6 +241,7 @@ billetera.post('/wallets/:id/depositos', async (req, res, next) => {
   try {
     const idResult = uuidSchema.safeParse(req.params.id);
     if (!idResult.success) return next(apiError(400, 'VALIDATION_ERROR', 'id de billetera inválido'));
+    assertWalletOwner(req, idResult.data);
     const { monto } = montoRequestSchema.parse(req.body);
     res.status(201).json(await operar(idResult.data, monto, 'deposito'));
   } catch (e) {
@@ -236,6 +260,7 @@ billetera.post('/wallets/:id/retiros', async (req, res, next) => {
   try {
     const idResult = uuidSchema.safeParse(req.params.id);
     if (!idResult.success) return next(apiError(400, 'VALIDATION_ERROR', 'id de billetera inválido'));
+    assertWalletOwner(req, idResult.data);
     const { monto } = montoRequestSchema.parse(req.body);
     res.status(201).json(await operar(idResult.data, monto, 'retiro'));
   } catch (e) {
@@ -263,6 +288,7 @@ billetera.post('/transferencias', async (req, res, next) => {
     const { monto } = parsed;
     if (!origen_id || !destino_id) return next(apiError(404, 'NO_ENCONTRADA', 'billetera origen o destino no encontrada'));
     if (origen_id === destino_id) return next(apiError(400, 'MISMA_BILLETERA', 'origen y destino deben diferir'));
+    assertWalletOwner(req, origen_id);
 
     const client = await pool.connect();
     try {
@@ -305,12 +331,16 @@ billetera.post('/transferencias', async (req, res, next) => {
       }
 
       const [primero, segundo] = [origen_id, destino_id].sort();
-      const w = await client.query(`SELECT id, balance FROM wallets WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`, [[primero, segundo]]);
+      const w = await client.query(`SELECT id, balance, estado FROM wallets WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`, [[primero, segundo]]);
       if (w.rows.length < 2) {
         throw apiError(404, 'NO_ENCONTRADA', 'billetera origen o destino no encontrada');
       }
       const saldos: Record<string, string> = {};
-      for (const r of w.rows) saldos[r.id as string] = String(r.balance);
+      for (const r of w.rows) {
+        if (r.estado === 'BLOCKED') throw apiError(423, 'WALLET_BLOCKED', 'billetera origen o destino bloqueada');
+        if (r.estado === 'CLOSED') throw apiError(410, 'WALLET_CLOSED', 'billetera origen o destino cerrada');
+        saldos[r.id as string] = String(r.balance);
+      }
       if (!gte(saldos[origen_id], monto)) {
         throw apiError(422, 'FONDOS_INSUFICIENTES', 'fondos insuficientes');
       }
@@ -351,6 +381,7 @@ billetera.post('/transferencias', async (req, res, next) => {
 billetera.get('/wallets/:id/movimientos', async (req, res, next) => {
   try {
     const id = uuidSchema.parse(req.params.id);
+    assertWalletOwner(req, id);
     const page = paginationSchema.parse({ page: req.query.page, limit: req.query.limit });
     const w = await pool.query(`SELECT id FROM wallets WHERE id = $1`, [id]);
     if (w.rows.length === 0) return next(apiError(404, 'NO_ENCONTRADA', 'billetera no encontrada'));

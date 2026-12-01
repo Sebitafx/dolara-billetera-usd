@@ -1,13 +1,15 @@
 // C2: dinero exacto. pg devuelve NUMERIC como string: jamás convertir a number para saldos.
 // Solo se opera con enteros de centavos o strings con 2 decimales.
 
-export function toCents(monto: string): number {
-  const [ent, dec = ''] = monto.split('.');
-  return Number(ent) * 100 + Number((dec + '00').slice(0, 2));
+export function toCents(monto: string): bigint {
+  const match = monto.match(/^(\d+)(?:\.(\d{1,2}))?$/);
+  if (!match) throw new Error('monto inválido');
+  return BigInt(match[1]) * 100n + BigInt((match[2] ?? '').padEnd(2, '0'));
 }
 
-export function fromCents(cents: number): string {
-  return (cents / 100).toFixed(2);
+export function fromCents(cents: bigint): string {
+  if (cents < 0n) throw new Error('el saldo no puede ser negativo');
+  return `${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`;
 }
 
 export function add(a: string, b: string): string {

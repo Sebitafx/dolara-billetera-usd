@@ -41,12 +41,13 @@ export const aliasSchema = z
   .max(30)
   .regex(/^[a-z0-9][a-z0-9_-]*$/, 'alias inválido (minúsculas, números, - _)');
 export const nombreSchema = z.string().trim().min(2).max(60);
-export const pinSchema = z.string().regex(/^\d{4,6}$/, 'PIN de 4 a 6 dígitos');
+export const pinSchema = z.string().regex(/^\d{4,6}$/, 'PIN inválido');
+export const nuevoPinSchema = z.string().regex(/^\d{6}$/, 'el PIN debe tener exactamente 6 dígitos');
 export const walletOwnerIdSchema = z.string().trim().min(1).max(100);
 
 export const metodoOrigenSchema = z.enum(['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO']);
 
-export const monedaUsdSchema = z.enum(['USD'], { errorMap: () => ({ message: 'solo se soporta USD en v1' }) });
+export const monedaUsdSchema = z.enum(['USD'], { error: 'solo se soporta USD en v1' });
 
 export const crearDepositoSchema = z.object({
   cliente_id: z.string().trim().min(1).max(100),
@@ -69,7 +70,7 @@ export const convertirSchema = z.object({
   a: z.enum(['USD', 'PEN']),
 }).strict();
 
-export const registroSchema = z.object({ user_id: aliasSchema, nombre: nombreSchema, pin: pinSchema }).strict();
+export const registroSchema = z.object({ user_id: aliasSchema, nombre: nombreSchema, pin: nuevoPinSchema }).strict();
 export const loginSchema = z.object({ user_id: aliasSchema, pin: pinSchema }).strict();
 export const crearWalletSchema = z
   .object({ user_id: walletOwnerIdSchema, nombre: z.string().trim().min(1).max(60).nullable().optional() })

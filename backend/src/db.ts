@@ -85,6 +85,27 @@ const MIGRATIONS = [
   // v4: metadatos de vigencia entregados por el proveedor FX externo.
   `ALTER TABLE fx_rates ADD COLUMN IF NOT EXISTS provider_updated_at TIMESTAMPTZ;
    ALTER TABLE fx_rates ADD COLUMN IF NOT EXISTS next_update_at TIMESTAMPTZ;`,
+  // v5: defensa en profundidad para saldos, estados y sesiones opacas revocables.
+  `ALTER TABLE wallets ADD COLUMN IF NOT EXISTS estado TEXT NOT NULL DEFAULT 'ACTIVE';
+   DO $$ BEGIN
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'wallets_estado_check') THEN
+       ALTER TABLE wallets ADD CONSTRAINT wallets_estado_check CHECK (estado IN ('ACTIVE','BLOCKED','CLOSED'));
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'billetera_movimientos_saldo_no_negativo') THEN
+       ALTER TABLE billetera_movimientos
+         ADD CONSTRAINT billetera_movimientos_saldo_no_negativo CHECK (saldo_resultante >= 0);
+     END IF;
+   END $$;
+   CREATE TABLE IF NOT EXISTS billetera_sessions (
+     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+     wallet_id UUID NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+     token_hash CHAR(64) NOT NULL UNIQUE,
+     expires_at TIMESTAMPTZ NOT NULL,
+     revoked_at TIMESTAMPTZ,
+     creado_en TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE INDEX IF NOT EXISTS idx_billetera_sessions_wallet ON billetera_sessions(wallet_id);
+   CREATE INDEX IF NOT EXISTS idx_billetera_sessions_expiry ON billetera_sessions(expires_at) WHERE revoked_at IS NULL;`,
 ];
 
 export async function migrate(): Promise<void> {
