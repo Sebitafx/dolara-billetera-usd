@@ -124,7 +124,9 @@ jobs:
   test-images:
     name: Ensayo de imágenes en runner aislado
     needs: test
-    if: github.event_name == 'workflow_dispatch' && inputs.solo_verificar && github.ref != 'refs/heads/main'
+    if: >-
+      ${{ !cancelled() && needs.test.result == 'success' && github.event_name == 'workflow_dispatch' &&
+          inputs.solo_verificar && github.ref != 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
