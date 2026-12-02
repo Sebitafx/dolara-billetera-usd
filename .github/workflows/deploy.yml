@@ -126,7 +126,8 @@ jobs:
     needs: test
     if: >-
       ${{ !cancelled() && needs.test.result == 'success' && github.event_name == 'workflow_dispatch' &&
-          inputs.solo_verificar && github.ref != 'refs/heads/main' }}
+          inputs.solo_verificar && github.ref != 'refs/heads/main' &&
+          (github.ref != 'refs/heads/codex/verificacion-seguridad-ci' || !vars.DEMO_EC2_INSTANCE_ID) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -163,9 +164,13 @@ jobs:
           retention-days: 30
 
   deploy:
-    name: 3 · Verificar imágenes en EC2 y desplegar en K3s
+    name: 3 · Verificar imágenes en EC2
     needs: [security, test]
-    if: github.ref == 'refs/heads/main' && needs.security.result == 'success'
+    if: >-
+      ${{ !cancelled() && needs.test.result == 'success' &&
+          ((github.ref == 'refs/heads/main' && needs.security.result == 'success') ||
+           (github.event_name == 'workflow_dispatch' && inputs.solo_verificar &&
+            github.ref == 'refs/heads/codex/verificacion-seguridad-ci' && vars.DEMO_EC2_INSTANCE_ID != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:
@@ -174,14 +179,14 @@ jobs:
     outputs:
       image_artifact: ${{ steps.image.outputs.artifact-id }}
     env:
-      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
-      RELEASE_PREFIX: s3://${{ vars.RELEASE_BUCKET }}/releases/ci/${{ github.run_id }}-${{ github.run_attempt }}
+      INSTANCE_ID: ${{ vars[github.ref == 'refs/heads/main' && 'EC2_INSTANCE_ID' || 'DEMO_EC2_INSTANCE_ID'] }}
+      RELEASE_PREFIX: s3://${{ vars[github.ref == 'refs/heads/main' && 'RELEASE_BUCKET' || 'DEMO_RELEASE_BUCKET'] }}/releases/ci/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v6.3.1
         with:
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars[github.ref == 'refs/heads/main' && 'AWS_DEPLOY_ROLE_ARN' || 'DEMO_AWS_ROLE_ARN'] }}
           role-session-name: billetera-${{ github.run_id }}
           role-duration-seconds: 3600
 
