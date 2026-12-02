@@ -93,7 +93,7 @@ Resources:
     Metadata:
       com.aws.cloudformation.Context: {why: Dedicated image scanner, must: [Keep inbound connections closed]}
     Properties:
-      InstanceType: t3.medium
+      InstanceType: t3.small
       ImageId: !Ref Image
       IamInstanceProfile: !Ref Profile
       MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}
