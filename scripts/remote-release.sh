@@ -24,6 +24,10 @@ sha256sum -c SHA256SUMS
 
 case "$stage" in
   scan)
+    # Amazon Linux usa tmpfs para /tmp; el catálogo de Trivy necesita espacio en EBS.
+    export TMPDIR=/var/tmp
+    export TRIVY_CACHE_DIR=/var/cache/billetera-trivy
+    install -d -m 0700 "$TRIVY_CACHE_DIR"
     chmod 700 trivy
     tar -xzOf release.tar.gz security/policy.json > policy.json
     result=0
